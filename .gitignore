@@ -1,10 +1,9 @@
 venv/
 __pycache__/
 *.pyc
-.env
 
 # Model weights are not pushed from here. Whoever pushes them removes this line.
-*.pth
+
 Google Paddy
 Files
 data
@@ -12,7 +11,3 @@ node_modules
 Frontend.zip
 .env
 .env.production
-# ConvNeXt-Tiny_adapted.pth
-# EfficientNet-B3_adapted.pth
-# ResNet-50_adapted.pth
-# best_mobilenet_v3_small.pth
