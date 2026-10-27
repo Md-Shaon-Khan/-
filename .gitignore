@@ -12,7 +12,7 @@ node_modules
 Frontend.zip
 .env
 .env.production
-ConvNeXt-Tiny_adapted.pth
-EfficientNet-B3_adapted.pth
-ResNet-50_adapted.pth
-best_mobilenet_v3_small.pth
+# ConvNeXt-Tiny_adapted.pth
+# EfficientNet-B3_adapted.pth
+# ResNet-50_adapted.pth
+# best_mobilenet_v3_small.pth
