@@ -11,3 +11,5 @@ models
 data
 node_modules
 Frontend.zip
+.env
+.env.production

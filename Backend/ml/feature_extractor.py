@@ -1,7 +1,3 @@
-"""
-Whole-image vectorization + nearest-neighbor similarity search
-(ConvNeXt-Tiny embeddings + cosine similarity). No object detection.
-"""
 
 import csv
 from pathlib import Path
@@ -28,20 +24,25 @@ class ConvNeXtFeatureExtractor(nn.Module):
 
 
 class SimilarityEngine:
-    EMBED_DIM = 768  # ConvNeXt-Tiny pooled feature size
+    EMBED_DIM = 768
 
     def __init__(self, convnext_model: nn.Module):
-        # convnext_model: the already-loaded ft_convnext_tiny model
         self.device = config.DEVICE
         self.extractor = ConvNeXtFeatureExtractor(convnext_model).to(self.device)
         self.extractor.eval()
+
         self.transform = build_transform(
-            config.SIMILARITY_IMG_SIZE, config.IMAGENET_MEAN, config.IMAGENET_STD
+            config.SIMILARITY_IMG_SIZE,
+            config.IMAGENET_MEAN,
+            config.IMAGENET_STD,
         )
 
         self.gallery_paths: list[str] = []
         self.gallery_labels: list[str] = []
-        self.gallery_embeddings: np.ndarray = np.zeros((0, self.EMBED_DIM), dtype=np.float32)
+        self.gallery_embeddings: np.ndarray = np.zeros(
+            (0, self.EMBED_DIM),
+            dtype=np.float32,
+        )
 
         self._load_or_build_gallery()
 
@@ -49,6 +50,7 @@ class SimilarityEngine:
         cache_path = Path(config.SIMILARITY_CACHE_PATH)
         manifest_path = Path(config.SIMILARITY_MANIFEST_PATH)
 
+        # Reuse the cached embeddings when available.
         if cache_path.exists():
             data = np.load(cache_path, allow_pickle=True)
             self.gallery_embeddings = data["embeddings"]
@@ -60,6 +62,7 @@ class SimilarityEngine:
             return
 
         paths, labels = [], []
+
         with open(manifest_path, newline="") as f:
             for row in csv.DictReader(f):
                 paths.append(row["image_path"])
@@ -67,6 +70,7 @@ class SimilarityEngine:
 
         embeddings = self._vectorize_paths(paths)
 
+        # Save the generated embeddings for later use.
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(
             cache_path,
@@ -82,19 +86,29 @@ class SimilarityEngine:
     @torch.no_grad()
     def _vectorize_paths(self, paths: list[str]) -> np.ndarray:
         vectors = []
+
         for path in paths:
             try:
                 image = Image.open(path).convert("RGB")
                 tensor = self.transform(image).unsqueeze(0).to(self.device)
+
                 feat = self.extractor(tensor)
                 feat = feat / feat.norm(p=2, dim=1, keepdim=True)
                 vectors.append(feat.cpu().numpy()[0])
+
             except Exception:
-                vectors.append(np.zeros(self.EMBED_DIM, dtype=np.float32))
+                vectors.append(
+                    np.zeros(self.EMBED_DIM, dtype=np.float32)
+                )
+
         return np.array(vectors, dtype=np.float32)
 
     @torch.no_grad()
-    def find_similar(self, image_bytes: bytes, top_k: int | None = None) -> list[dict]:
+    def find_similar(
+        self,
+        image_bytes: bytes,
+        top_k: int | None = None,
+    ) -> list[dict]:
         if len(self.gallery_paths) == 0:
             return []
 

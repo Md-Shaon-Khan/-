@@ -1,20 +1,23 @@
-// Frontend/src/cursor-glow.js
-// A soft red circle that follows the mouse on every page,
-// except over the navbar (the navbar just turns red on hover via layout.css).
-// Import once in your entry file:  import "./cursor-glow.js";
 
+// Create the cursor glow element.
 const glow = document.createElement("div");
 glow.className = "cursor-glow";
 glow.setAttribute("aria-hidden", "true");
 document.body.appendChild(glow);
 
-let tx = 0, ty = 0, x = 0, y = 0, running = false;
+let tx = 0;
+let ty = 0;
+let x = 0;
+let y = 0;
+let running = false;
 
+// Move the glow smoothly toward the pointer.
 function tick() {
-  // ease toward the mouse so the glow trails smoothly
   x += (tx - x) * 0.2;
   y += (ty - y) * 0.2;
+
   glow.style.transform = `translate(${x}px, ${y}px)`;
+
   if (Math.abs(tx - x) > 0.3 || Math.abs(ty - y) > 0.3) {
     requestAnimationFrame(tick);
   } else {
@@ -25,7 +28,7 @@ function tick() {
 document.addEventListener("pointermove", (e) => {
   if (e.pointerType === "touch") return;
 
-  // hide the glow over the navbar
+  // Keep the glow hidden over the navbar.
   if (e.target.closest && e.target.closest(".nav-wrap")) {
     glow.classList.remove("on");
     return;
@@ -33,15 +36,19 @@ document.addEventListener("pointermove", (e) => {
 
   tx = e.clientX;
   ty = e.clientY;
+
   if (!glow.classList.contains("on")) {
     x = tx;
     y = ty;
     glow.classList.add("on");
   }
+
   if (!running) {
     running = true;
     requestAnimationFrame(tick);
   }
 });
 
-document.documentElement.addEventListener("mouseleave", () => glow.classList.remove("on"));
+document.documentElement.addEventListener("mouseleave", () => {
+  glow.classList.remove("on");
+});

@@ -4,8 +4,8 @@ import { Link } from 'react-router-dom';
 export default function Button({
   to,
   href,
-  variant = 'solid', // solid | out
-  size,              // 'sm' | undefined
+  variant = 'solid',
+  size,           
   className = '',
   children,
   ...rest

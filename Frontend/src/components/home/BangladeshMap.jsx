@@ -1,6 +1,3 @@
-// Frontend/src/components/home/BangladeshMap.jsx
-// Bangladesh drawn with paddy grains + plants. One division at a time lights up.
-// Reads map data from Frontend/public/map-source.html (no node script needed).
 import { useEffect, useRef, useState } from 'react';
 
 const SOURCE = '/map-source.html';
