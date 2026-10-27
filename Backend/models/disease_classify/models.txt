@@ -1,0 +1,4 @@
+Here all 3 files to classify diseases will be present.
+ConvNeXt Tiny,
+Efficient
+ResNet
