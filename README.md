@@ -1,237 +1,353 @@
-# Paddy Check — backend
+# Farmer's Friend — Paddy Check
 
-FastAPI service serving the two-stage pipeline: paddy/not-paddy, then
-pathogen-type classification. Architecture, image sizes, and class
-order are pulled directly from your two training notebooks — nothing
-here is guessed.
+Rice leaf disease detection for farmers in Bangladesh. Upload one photo of a paddy leaf and Paddy Check tells you whether it is a paddy leaf, which of 8 conditions it most likely has, **where** on the leaf the problem is, and which reference leaves look most like yours.
 
-## Setup
+- **Backend:** FastAPI + PyTorch (3-model CNN ensemble, Grad-CAM, feature-vector similarity search, feedback logging)
+- **Frontend:** React 18 + Vite + React Router (no sign-up, works on a phone)
+
+---
+
+## Features
+
+| Feature | What it does |
+|---|---|
+| **Paddy gatekeeper** | A MobileNetV3-Small model (224×224) checks that the photo is a paddy leaf. Below 0.85 confidence the image is treated as not paddy. |
+| **Disease classification** | Soft-voting ensemble of ConvNeXt-Tiny, EfficientNet-B3 and ResNet-50 at 384×384, with horizontal-flip test-time augmentation. |
+| **8 supported conditions** | Bacterial Leaf Blight, Bacterial Leaf Streak, Blast, Brown Spot, Sheath Blight, Tungro, False Smut and Healthy Leaf. |
+| **Healthy decision** | A leaf is called healthy when the ensemble's P(normal) is at least 0.28. |
+| **Top-3 candidates and model votes** | Shows the three most likely diseases and what each model in the ensemble voted. |
+| **Spot localization** | Grad-CAM heatmap, lesion mask and boxed spots, with per-spot area, perimeter-to-area, darkness and elongation, plus a total damage estimate. |
+| **Similar leaves** | The top 5 visually similar leaves from a reference gallery, found by cosine similarity on 768-d ConvNeXt feature vectors. |
+| **Feedback loop** | Users type the real disease after a result. Predictions, images and feedback are logged so accuracy can be measured. |
+| **Paste / drag-and-drop / upload** | Images can be pasted with Ctrl+V, dropped on the upload card, or picked from files. |
+| **Disease guide** | Pages for the Viral, Bacterial, Fungal and Normal groups with signs and common examples. |
+| **Animated Bangladesh map** | Home page hero map with paddy grains and plants. |
+| **Test-result charts** | Boxplot and heatmap of model results with a click-to-enlarge lightbox. |
+| **Server status** | The Classify page shows whether the backend is online (checks `/api/health`). |
+
+---
+
+## How it works
 
 ```
-cd backend
+photo
+  │
+  ▼
+POST /api/predict
+  │
+  ├─► Paddy detector (MobileNetV3-Small, 224×224)
+  │       not paddy and PREDICT_EVEN_IF_NOT_PADDY = False → stop with a message
+  │
+  ├─► Similarity engine (ConvNeXt-Tiny features, 768-d) → top 5 reference leaves
+  │
+  ├─► Disease ensemble (ConvNeXt-Tiny + EfficientNet-B3 + ResNet-50, 384×384)
+  │       P(normal) ≥ 0.28 → "Healthy Leaf"
+  │       otherwise → best of the 7 supported disease classes
+  │
+  ├─► Grad-CAM localization (ResNet-50, last block) → heatmap, lesion mask, boxed spots
+  │       (diseased leaves only)
+  │
+  └─► Log prediction → returns prediction_id (used later by /api/feedback)
+```
+
+**Details that matter**
+
+- The ensemble models are trained on 13 classes. Only 8 are returned to the user (`SUBCLASS_KEEP_CLASSES`). The 5 others (bacterial panicle blight, downy mildew, leaf scald, narrow brown spot, other) can never be the final answer. They only take probability away from the 8 supported ones.
+- Each disease maps to a pathogen group: bacterial (Bacterial Leaf Blight, Bacterial Leaf Streak), fungal (Blast, Brown Spot, Sheath Blight, False Smut), viral (Tungro), or normal.
+- `PREDICT_EVEN_IF_NOT_PADDY = True` (current default) still runs the disease model on non-paddy photos, and the UI marks the result as unreliable. Set it to `False` to stop at the gatekeeper.
+- Lesion extraction masks the plant with an Excess-Green index, then grid-searches the Grad-CAM threshold and minimum spot area to pick the segmentation that best fits a plausible damage range. If nothing fits, it falls back to threshold 0.45 and minimum area 50.
+- Grad-CAM needs a forward and backward pass on the shared model. Heavily concurrent requests or several workers could interfere with each other's gradients; add a lock around `localize_disease` if that becomes a real scenario.
+- All models load at server startup, so a missing or wrong weight file fails immediately on launch.
+
+---
+
+## Project structure
+
+```
+Farmer-s-Friend/
+├── requirements.txt
+├── Backend/
+│   ├── main.py                    # FastAPI app, CORS, serves Frontend/dist if built
+│   ├── config.py                  # model paths, classes, thresholds, CORS origins
+│   ├── routers/
+│   │   ├── predict.py             # POST /api/predict
+│   │   └── feedback.py            # POST /api/feedback
+│   ├── schemas/predict.py         # Pydantic response models
+│   ├── ml/
+│   │   ├── pipeline.py            # orchestrates the whole prediction
+│   │   ├── paddy_detector.py      # paddy / not-paddy gatekeeper
+│   │   ├── subclass_classifier.py # 3-model ensemble (SubClassEnsemble)
+│   │   ├── feature_extractor.py   # ConvNeXt embeddings + SimilarityEngine
+│   │   ├── spot_detector.py       # Grad-CAM, lesion mask, spot metrics
+│   │   └── disease_classifier.py  # older classifier, not used by the pipeline
+│   ├── utils/
+│   │   ├── image_utils.py         # bytes → PIL, shared transforms
+│   │   └── prediction_log.py      # JSONL prediction + feedback log
+│   ├── scripts/accuracy_report.py # accuracy from logged feedback
+│   ├── models/                    # weights go here (*.pth is git-ignored)
+│   │   ├── paddy_or_not/
+│   │   └── disease_classify/
+│   └── data/
+│       ├── manifest.example.csv   # format of the reference gallery manifest
+│       └── prediction_log.jsonl   # prediction + feedback log
+└── Frontend/
+    ├── index.html
+    ├── vite.config.js             # dev server on port 5173
+    ├── .env.production            # empty VITE_API_BASE_URL (same-origin API)
+    ├── public/
+    │   ├── map-source.html        # map data for the animated Bangladesh map
+    │   └── assets/images/         # photos and result charts
+    └── src/
+        ├── main.jsx, App.jsx      # entry and routes
+        ├── config.js              # API base URL
+        ├── lib/api.js             # fetch helpers (health, predict, feedback)
+        ├── data/diseases.js       # disease group content (see "Known issues")
+        ├── hooks/                 # useClassifier, usePasteImage, useServerStatus
+        ├── pages/                 # HomePage, ClassifyPage, DiseasePage
+        ├── components/
+        │   ├── home/              # Hero, BangladeshMap, DiseaseExplorer, FeatureCards, HowItWorks, AboutSection, EvidenceCharts, CtaBand
+        │   ├── classify/          # UploadCard, DropZone, ResultCard, TopCandidates, LocalizationSection, SimilarSection, FeedbackBox, SupportedConditions, ServerStatus…
+        │   ├── disease/           # DiseaseHero, FactsGrid, DiseaseCard, OtherGroups
+        │   ├── layout/            # Navbar, Footer, Layout, ScrollProgress
+        │   └── common/            # Button, Logo, Lightbox, Reveal, SafeImage, SectionHeading
+        ├── cursor-glow.js, hero-words.js   # small visual effects
+        └── styles/                # globals, layout, home, classify, disease
+```
+
+---
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.11 or newer (the pinned versions in `requirements.txt`, such as NumPy 2.5, need it)
+- Node.js 18 or newer
+- The trained model weights (see below). They are git-ignored, so a fresh clone will not start without them.
+
+### 1. Backend
+
+```bash
 python -m venv venv
-venv\Scripts\activate        # Windows
+venv\Scripts\activate          # Windows
+# source venv/bin/activate     # macOS / Linux
+
 pip install -r requirements.txt
-```
 
-Copy your model weights in:
-- `models/paddy_or_not/best_mobilenet_v3_small.pth`
-- `models/disease_classify/best_fresh_balanced_convnext.pth`
-
-Run it:
-```
+cd Backend
 uvicorn main:app --reload
 ```
 
-- API: http://127.0.0.1:8000/api/predict (POST, multipart field `file`)
-- Docs: http://127.0.0.1:8000/docs
-- If `../frontend` exists next to this folder, it's served at http://127.0.0.1:8000/
+Run `uvicorn` from inside `Backend/`, because the code imports `config` and `routers` directly.
 
-## What each model actually does
+- API: http://127.0.0.1:8000
+- Interactive docs: http://127.0.0.1:8000/docs
+- Health check: http://127.0.0.1:8000/api/health
 
-**Paddy / not-paddy** — MobileNetV3-Small, 224x224 input, classes
-`[not_paddy, paddy]`. Matches `predict_gatekeeper()` from
-`paddy-or-not-paddy.ipynb`, including its 0.85 confidence threshold:
-if neither class clears 0.85, the image is treated as not paddy.
+### 2. Model weights
 
-**Pathogen type** — ConvNeXt-Tiny, 384x384 input, classes
-`[Bacterial, Fungal, Viral, Normal]`. This is `best_fresh_balanced_convnext.pth`
-from the "FRESH BALANCED FINE-TUNING (CONVNEXT-TINY @ 384x384)" section
-of `image-classification-paddy.ipynb`. **Note: it predicts a pathogen
-category, not a specific disease name** — it won't say "blast" or
-"tungro", only whether the infection looks bacterial, fungal, or viral
-(or that the leaf is healthy). The frontend's "What we can spot" chip
-list on the home page still shows individual disease names from an
-earlier assumption — update that list to Bacterial / Fungal / Viral /
-Healthy if you want it to match what this model actually returns.
+Place these files under `Backend/models/` (paths come from `config.py`):
 
-## If predictions still look wrong
+```
+Backend/models/
+├── paddy_or_not/
+│   └── best_mobilenet_v3_small.pth
+└── disease_classify/
+    ├── ConvNeXt-Tiny_adapted.pth
+    ├── EfficientNet-B3_adapted.pth
+    └── ResNet-50_adapted.pth
+```
 
-- Confirm the weight files placed in `models/` are actually
-  `best_mobilenet_v3_small.pth` and `best_fresh_balanced_convnext.pth`
-  — not one of the other checkpoints in your folder (`best_stage2_*`,
-  `best_resnet18.pth`, `best_bacterial_boost_*`), which use different
-  architectures or resolutions and will fail to load or mispredict.
-- `config.py` is the single place all of the above lives — check it
-  first before digging into the model code.
+Class order of the 13-class checkpoints must match `SUBCLASS_CLASSES` in `config.py`:
 
-# What changed
+`bacterial_leaf_blight, bacterial_leaf_streak, bacterial_panicle_blight, blast, brown_spot, downy_mildew, false_smut, leaf_scald, narrow_brown_spot, normal, sheath_blight, tungro, other`
 
-## 1. Overlap bug (fixed)
+A checkpoint can be a plain state dict or a dict with the weights under the key `state`.
 
-`Frontend/css/classify.css` set `display: flex` directly on the
-`.result-placeholder` class. When JS set `.hidden = true` on it, that
-explicit `display` overrode the browser's default `[hidden] { display:
-none }` behavior, so the placeholder never actually went away — the
-result card just rendered underneath it, which is exactly the stacked
-layout in your screenshot.
+### 3. Reference gallery (similar leaves)
 
-Fix: added `[hidden] { display: none !important; }` at the top of
-`classify.css`, and moved `.result-placeholder`'s flex layout onto a
-`:not([hidden])` selector so the two rules can never fight again.
-Drop this file in over your existing one.
+1. Put reference leaf photos in `Backend/data/reference_images/`.
+2. Create `Backend/data/reference_images/manifest.csv` in the format of `Backend/data/manifest.example.csv`:
 
-## 2. Vectorization + 5 similar images (new)
+   ```csv
+   image_path,label
+   data/reference_images/bact_001.jpg,bacterial
+   data/reference_images/fung_001.jpg,fungal
+   ```
 
-Your notebook already does this correctly for a single sample image in
-`run_clean_balanced_diagnostic`: a `ConvNeXtFeatureExtractor` turns a
-leaf photo into a normalized 768-d vector, then `cosine_similarity`
-against a `ref_embeddings` gallery returns the top 5 matches. That's
-research-notebook code (Kaggle paths, matplotlib plotting, rebuilds
-the gallery every run) — not something you can call from a live
-FastAPI endpoint as-is, so I re-implemented the same logic as a
-reusable backend module:
+   `image_path` is relative to the folder you start `uvicorn` from (`Backend/`).
+3. Start the server. The first run vectorizes the gallery and caches it to `Backend/data/reference_embeddings.npz`; later runs load the cache. **Delete the `.npz` file whenever you change the gallery** so it is rebuilt.
 
-- **`Backend/ml/feature_extractor.py`** — `ConvNeXtFeatureExtractor`
-  (identical to the notebook's) + `SimilarityEngine`, which builds the
-  reference gallery's embeddings once and caches them to
-  `data/reference_embeddings.npz`, then answers `find_similar(photo)`
-  with the top 5 cosine-similarity matches. It reuses your already-
-  loaded `DiseaseClassifier` model instead of loading ConvNeXt twice.
-- **`Backend/ml/pipeline.py`** — now also calls the similarity engine
-  and attaches `similar_images` to the response for any photo
-  identified as paddy (healthy or diseased).
-- **`Backend/schemas/predict.py`** — added `SimilarImage` and the
-  `similar_images: List[SimilarImage]` field.
-- **`Backend/config_additions.py`** — new config values to merge into
-  your real `config.py` (I don't have that file, so this is a snippet,
-  not a full replacement).
-- **`Backend/main_static_mount_snippet.py`** — mounts the reference
-  images folder so the frontend can actually load the thumbnails.
-- **`Backend/data/manifest.example.csv`** — the format
-  `SimilarityEngine` expects: `image_path,label` per reference photo.
-  Point `SIMILARITY_MANIFEST_PATH` at a real manifest covering however
-  many reference images you want searchable (the paddy-disease Kaggle
-  set your notebook already uses works well for this).
-- **`Frontend/js/classify.js`** / **`Frontend/css/classify.css`** —
-  render a 5-thumbnail "Visually similar leaves" strip under the
-  result, each with its label and match percentage.
+With no manifest, the similar-leaves section is simply empty.
 
-No object detection (YOLO or otherwise) is used — this is purely
-whole-image feature-vector comparison, matching what your notebook
-already does.
+Thumbnails are requested from `/static/reference/<filename>` (`REFERENCE_IMAGE_URL_PREFIX` in `config.py`). `main.py` does not mount that path yet, so add this before the frontend-serving block, otherwise thumbnails return 404:
 
-## To wire it up
+```python
+from fastapi.staticfiles import StaticFiles
+app.mount("/static/reference", StaticFiles(directory=config.REFERENCE_GALLERY_DIR), name="reference")
+```
 
-1. Drop in the updated `Frontend/css/classify.css` and
-   `Frontend/js/classify.js`.
-2. Copy `Backend/ml/feature_extractor.py` into your `ml/` package and
-   replace `Backend/ml/pipeline.py` in place of your current one.
-3. Replace `Backend/schemas/predict.py`.
-4. Merge `Backend/config_additions.py` into your real `config.py`.
-5. Add the snippet in `Backend/main_static_mount_snippet.py` to your
-   `main.py`.
-6. Build a real `manifest.csv` (see the example) pointing at a folder
-   of reference leaf images, matching `SIMILARITY_MANIFEST_PATH`. On
-   first request the gallery gets vectorized and cached; after that
-   it loads instantly from the `.npz` cache.
+### 4. Frontend
 
-# What changed
+```bash
+cd Frontend
+npm install
+npm run dev
+```
 
-## 1. Overlap bug (fixed)
+Opens at http://localhost:5173. The API address comes from `VITE_API_BASE_URL` and defaults to `http://127.0.0.1:8000`.
 
-`Frontend/css/classify.css` set `display: flex` directly on the
-`.result-placeholder` class. When JS set `.hidden = true` on it, that
-explicit `display` overrode the browser's default `[hidden] { display:
-none }` behavior, so the placeholder never actually went away — the
-result card just rendered underneath it, which is exactly the stacked
-layout in your screenshot.
+### 5. Single-server production build
 
-Fix: added `[hidden] { display: none !important; }` at the top of
-`classify.css`, and moved `.result-placeholder`'s flex layout onto a
-`:not([hidden])` selector so the two rules can never fight again.
-Drop this file in over your existing one.
+```bash
+cd Frontend
+npm run build
+```
 
-## 2. Vectorization + 5 similar images (new)
+When `Frontend/dist` exists, `main.py` serves it at `/` (with SPA fallback to `index.html`), so one `uvicorn` process serves both the app and the API. `Frontend/.env.production` sets `VITE_API_BASE_URL` to an empty string so the built app calls the API on the same origin.
 
-Your notebook already does this correctly for a single sample image in
-`run_clean_balanced_diagnostic`: a `ConvNeXtFeatureExtractor` turns a
-leaf photo into a normalized 768-d vector, then `cosine_similarity`
-against a `ref_embeddings` gallery returns the top 5 matches. That's
-research-notebook code (Kaggle paths, matplotlib plotting, rebuilds
-the gallery every run) — not something you can call from a live
-FastAPI endpoint as-is, so I re-implemented the same logic as a
-reusable backend module:
+---
 
-- **`Backend/ml/feature_extractor.py`** — `ConvNeXtFeatureExtractor`
-  (identical to the notebook's) + `SimilarityEngine`, which builds the
-  reference gallery's embeddings once and caches them to
-  `data/reference_embeddings.npz`, then answers `find_similar(photo)`
-  with the top 5 cosine-similarity matches. It reuses your already-
-  loaded `DiseaseClassifier` model instead of loading ConvNeXt twice.
-- **`Backend/ml/pipeline.py`** — now also calls the similarity engine
-  and attaches `similar_images` to the response for any photo
-  identified as paddy (healthy or diseased).
-- **`Backend/schemas/predict.py`** — added `SimilarImage` and the
-  `similar_images: List[SimilarImage]` field.
-- **`Backend/config_additions.py`** — new config values to merge into
-  your real `config.py` (I don't have that file, so this is a snippet,
-  not a full replacement).
-- **`Backend/main_static_mount_snippet.py`** — mounts the reference
-  images folder so the frontend can actually load the thumbnails.
-- **`Backend/data/manifest.example.csv`** — the format
-  `SimilarityEngine` expects: `image_path,label` per reference photo.
-  Point `SIMILARITY_MANIFEST_PATH` at a real manifest covering however
-  many reference images you want searchable (the paddy-disease Kaggle
-  set your notebook already uses works well for this).
-- **`Frontend/js/classify.js`** / **`Frontend/css/classify.css`** —
-  render a 5-thumbnail "Visually similar leaves" strip under the
-  result, each with its label and match percentage.
+## API
 
-No object detection (YOLO or otherwise) is used — this is purely
-whole-image feature-vector comparison, matching what your notebook
-already does.
+### `GET /api/health`
 
-## 3. "Where's the problem?" spot localization (new)
+```json
+{ "status": "ok" }
+```
 
-This is the "Detected Spots" panel from your notebook's
-`run_clean_balanced_diagnostic` — `ConvNeXtGradCAM` backprops the
-predicted class through the ConvNeXt model to get an attention
-heatmap, then `extract_spots_and_features` thresholds it into
-contours and draws a red box + number around each one. Not YOLO, not
-a trained detector — the boxes come from the classifier's own
-attention, so they're only produced when a disease is actually
-predicted (not for healthy or non-paddy photos).
+### `POST /api/predict`
 
-- **`Backend/ml/spot_detector.py`** — `ConvNeXtGradCAM` +
-  `extract_spots_and_features` (ported as-is) plus `localize_disease`,
-  which runs both and returns a base64 PNG of the annotated leaf and
-  each spot's metrics.
-- **`Backend/ml/pipeline.py`** — now calls this whenever `disease_key
-  != HEALTHY_CLASS_KEY`, adding a `localization` field to the
-  response (`null` for healthy/non-paddy photos).
-- **`Backend/schemas/predict.py`** — added `Spot`, `SpotBox`,
-  `Localization`, and the `localization: Optional[Localization]`
-  field.
-- **`Frontend/js/classify.js`** / **`Frontend/css/classify.css`** —
-  renders the annotated image straight from the base64 string under
-  "Where the problem is (N spots marked)".
+`multipart/form-data` with one field, `file`. Accepts JPG, PNG or WEBP up to 10 MB. Returns `400` for the wrong type, an empty file or an oversized file, and `500` if processing fails.
 
-You'll need `opencv-python` installed in the backend (`pip install
-opencv-python`) if it isn't already — `spot_detector.py` uses `cv2`
-for contour detection, same as the notebook.
+```bash
+curl -X POST http://127.0.0.1:8000/api/predict -F "file=@leaf.jpg"
+```
 
-One caveat worth knowing: Grad-CAM needs a real forward+backward pass
-on the shared model (unlike plain inference, which runs under
-`torch.no_grad()`). That's fine for a single request at a time; if
-you ever run multiple workers or truly concurrent requests against
-the same model instance, two Grad-CAM calls at once could interfere
-with each other's gradients — worth adding a lock around
-`localize_disease` if that becomes a real scenario for you.
+Response (shape):
 
-## To wire it up
+```json
+{
+  "prediction_id": "a1b2c3d4e5f6",
+  "is_paddy": true,
+  "paddy_confidence": 0.98,
+  "disease": "blast",
+  "disease_label": "Blast",
+  "disease_confidence": 0.91,
+  "sub_class": {
+    "key": "blast",
+    "label": "Blast",
+    "confidence": 0.91,
+    "group": "fungal",
+    "group_label": "Fungal infection",
+    "top3": [{ "key": "blast", "label": "Blast", "confidence": 0.91 }],
+    "model_votes": { "convnext_tiny": "blast", "efficientnet_b3": "blast", "resnet50": "brown_spot" }
+  },
+  "consistency": null,
+  "final": {
+    "source": "sub",
+    "key": "blast",
+    "label": "Blast",
+    "group": "fungal",
+    "group_label": "Fungal infection",
+    "confidence": 0.91
+  },
+  "similar_images": [
+    { "image_url": "/static/reference/fung_001.jpg", "label": "fungal", "similarity": 0.8734 }
+  ],
+  "localization": {
+    "annotated_image_base64": "...",
+    "heatmap_overlay_base64": "...",
+    "lesion_mask_base64": "...",
+    "spots": [
+      {
+        "spot_id": 1,
+        "area_ratio_pct": 2.4,
+        "perimeter_to_area": 0.21,
+        "necrosis_intensity": 118.5,
+        "elongation": 1.8,
+        "box": { "x": 120, "y": 80, "w": 42, "h": 30 }
+      }
+    ],
+    "total_damage_pct": 7.2,
+    "tuned_params": { "thresh": 0.45, "min_area": 50 }
+  }
+}
+```
 
-1. Drop in the updated `Frontend/css/classify.css` and
-   `Frontend/js/classify.js`.
-2. Copy `Backend/ml/feature_extractor.py` into your `ml/` package and
-   replace `Backend/ml/pipeline.py` in place of your current one.
-3. Replace `Backend/schemas/predict.py`.
-4. Merge `Backend/config_additions.py` into your real `config.py`.
-5. Add the snippet in `Backend/main_static_mount_snippet.py` to your
-   `main.py`.
-6. Build a real `manifest.csv` (see the example) pointing at a folder
-   of reference leaf images, matching `SIMILARITY_MANIFEST_PATH`. On
-   first request the gallery gets vectorized and cached; after that
-   it loads instantly from the `.npz` cache.
-7. Copy `Backend/ml/spot_detector.py` into your `ml/` folder and make
-   sure `opencv-python` is installed.
+Other cases:
+
+- **Healthy leaf:** `disease`, `sub_class`, `final` and `localization` are `null`, `disease_label` is `"Healthy Leaf"` and `disease_confidence` is P(normal).
+- **Not paddy** (only when `PREDICT_EVEN_IF_NOT_PADDY = False`): `is_paddy` is `false` and everything disease-related is `null`.
+
+### `POST /api/feedback`
+
+```json
+{ "prediction_id": "a1b2c3d4e5f6", "actual_text": "brown spot" }
+```
+
+Returns `{ "saved": true, "actual_key": "brown_spot" }`, or `400` if `actual_text` is empty. The text is normalized (lowercased, spaces to underscores). `healthy`, `normal`, `no_disease`, `sustho` and `thik` all map to `normal`; `other`, `others`, `unlisted` and `unknown` map to `other`.
+
+---
+
+## Frontend routes
+
+| Route | Page |
+|---|---|
+| `/` | Home: hero with animated map, disease guide, features, how it works, about, test-result charts |
+| `/classify` | Upload a leaf and see the result, candidates, spots, similar leaves and the feedback box |
+| `/viral`, `/bacterial`, `/fungal`, `/normal` | Disease group pages with signs and common examples |
+
+Any other path redirects to `/`.
+
+---
+
+## Configuration
+
+Everything tunable lives in `Backend/config.py`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PADDY_CONFIDENCE_THRESHOLD` | `0.85` | Minimum probability for the paddy / not-paddy decision. Below it, the image is treated as not paddy. |
+| `HEALTHY_THRESHOLD` | `0.28` | If P(normal) reaches this, the leaf is called healthy. |
+| `DISEASE_MIN_CONFIDENCE` | `0.50` | Below this, the pipeline treats the result as low confidence. |
+| `SUBCLASS_TTA_FLIP` | `True` | Average predictions over the image and its horizontal flip. |
+| `SUBCLASS_CAM_ARCH` | `"resnet50"` | Which ensemble member Grad-CAM runs on. |
+| `SUBCLASS_KEEP_CLASSES` | the 8 supported classes | Classes allowed as the final answer. |
+| `SIMILARITY_TOP_K` | `5` | Number of similar leaves returned. |
+| `PREDICT_EVEN_IF_NOT_PADDY` | `True` | Run the disease model even when the gatekeeper says not paddy. |
+| `ALLOWED_ORIGINS` | localhost `5173` / `5500` and `null` | CORS origins. **Add your deployed frontend URL here** if it is hosted separately from the API. |
+
+The models run on CUDA if available, otherwise on CPU.
+
+---
+
+## Measuring accuracy from feedback
+
+Every prediction is appended to `Backend/data/prediction_log.jsonl` and its image saved to `Backend/data/logged_images/`. When a user submits the real disease, a feedback record with the same `prediction_id` is added. To summarize:
+
+```bash
+cd Backend
+python scripts/accuracy_report.py
+```
+
+It prints overall accuracy, per-class accuracy and the list of wrong predictions with their confidence.
+
+---
+
+## Known issues
+
+These come from reading the code and are worth fixing:
+
+1. **`Frontend/src/data/diseases.js` is not in the repo.** `App.jsx`, `DiseaseExplorer.jsx` and `OtherGroups.jsx` import it, but `.gitignore` contains the line `data`, which also ignores `Frontend/src/data/`. A fresh clone cannot build the frontend. Change that line to `/Backend/data/` (or `Backend/data/*.npz` and `Backend/data/logged_images/`) and commit the file.
+2. **`message` is not returned.** The pipeline builds a `message` (for example the out-of-scope text), but `PredictionResponse` has no `message` field, so FastAPI drops it. Add `message: Optional[str] = None` to the schema if the UI should show it.
+3. **No "unlisted" result.** The decision step only picks among the 8 supported classes, so a leaf with some other disease is labelled as the closest supported one. The `is_out_of_scope` flag is computed but not returned, and `DISEASE_MIN_CONFIDENCE` only affects the (currently dropped) message.
+4. **Reference thumbnails need a mount** (see step 3 above).
+5. **Sensitive files in git:** `Backend/data/prediction_log.jsonl` is tracked and holds real prediction records, and `.gitignore` lists `.env.production` even though the file is committed.
+
+---
+
+## Tech stack
+
+**Backend:** Python, FastAPI, Uvicorn, PyTorch, TorchVision, OpenCV, NumPy, Pillow, Pydantic
+
+**Frontend:** React 18, React Router 6, Vite 5, plain CSS, HTML canvas
